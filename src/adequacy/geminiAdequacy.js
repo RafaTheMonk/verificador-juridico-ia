@@ -10,7 +10,10 @@
 // (como a gemini-2.5-pro usada antes) sai do ar para projetos novos e quebra a
 // camada. GEMINI_MODEL aceita uma lista separada por vírgula: o primeiro é o
 // preferido e os outros entram quando ele responde sobrecarga ou indisponível.
-const MODELS = (process.env.GEMINI_MODEL || "gemini-flash-latest,gemini-flash-lite-latest")
+// O Flash-Lite vem primeiro: a tarefa é classificar em poucas categorias, ele
+// responde em 1 a 2 s, e o Flash (que raciocina antes) passou de 15 s ou deu
+// 503 nos testes de 01/12/2026.
+const MODELS = (process.env.GEMINI_MODEL || "gemini-flash-lite-latest,gemini-flash-latest")
   .split(",")
   .map((m) => m.trim())
   .filter(Boolean);
