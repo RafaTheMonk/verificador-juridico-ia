@@ -220,7 +220,8 @@ export async function verificar({ referencia, contexto }) {
   const auditoria = criarRegistro({ referencia, parse, existencia, conteudo, adequacao, rec });
   persistirRegistro(auditoria);
 
-  if (existencia.status !== "ERRO_FONTE") {
+  // Falha de fonte não entra no cache: a próxima consulta tenta de novo.
+  if (!["ERRO_FONTE", "ERRO_SCRAPING"].includes(existencia.status)) {
     cachePut(ck, { existencia, conteudo });
   }
 
