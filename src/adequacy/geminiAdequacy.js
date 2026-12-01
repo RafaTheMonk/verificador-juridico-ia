@@ -6,7 +6,10 @@
  * Passagem 2: compara a tese com os metadados reais e emite o veredito.
  */
 
-const MODEL = "gemini-2.5-pro";
+// Alias que o Google mantém apontando para o Flash atual. Versão fixa (como a
+// gemini-2.5-pro usada antes) sai do ar para projetos novos e quebra a camada.
+// Para fixar uma versão, defina GEMINI_MODEL.
+const MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
 const GEMINI_URL = (model) =>
   `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 

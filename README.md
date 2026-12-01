@@ -131,6 +131,8 @@ Variáveis a configurar no painel da Vercel:
 | `DATAJUD_API_KEY` | não (fallback embutido) | Chave pública do CNJ |
 | `GEMINI_API_KEY` | não | Habilita L3 via LLM |
 | `USE_LLM_ADEQUACY` | não | `true` para ligar Gemini |
+| `GEMINI_MODEL` | não | padrão `gemini-flash-latest` |
+| `GEMINI_TIMEOUT_MS` | não | tempo de cada passagem do Gemini, padrão `20000` |
 | `HTTP_TIMEOUT_MS` | não | padrão `60000` |
 
 ## Estrutura
