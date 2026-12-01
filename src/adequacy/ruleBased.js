@@ -86,7 +86,7 @@ export function avaliarAdequacao({ contexto, conteudo, parseResult, existencia }
   let adequacao_dispositivo = "UTIL";
   if (["EXTINTO_SEM_MERITO", "NAO_CONHECIDO"].includes(conteudo.dispositivo)) {
     adequacao_dispositivo = "INUTIL";
-  } else if (conteudo.dispositivo === "IMPROVIDO") {
+  } else if (["IMPROVIDO", "IMPROCEDENTE"].includes(conteudo.dispositivo)) {
     // Improvido pode ser útil ou contrário, dependendo de quem cita - sinalizamos como REVISAR
     adequacao_dispositivo = "REVISAR_CONTRA_TESE";
   }
