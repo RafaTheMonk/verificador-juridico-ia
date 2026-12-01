@@ -6,43 +6,55 @@
  * Passagem 2: compara a tese com os metadados reais e emite o veredito.
  */
 
-// Alias que o Google mantém apontando para o Flash atual. Versão fixa (como a
-// gemini-2.5-pro usada antes) sai do ar para projetos novos e quebra a camada.
-// Para fixar uma versão, defina GEMINI_MODEL.
-const MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
+// Aliases que o Google mantém apontando para os modelos atuais. Versão fixa
+// (como a gemini-2.5-pro usada antes) sai do ar para projetos novos e quebra a
+// camada. GEMINI_MODEL aceita uma lista separada por vírgula: o primeiro é o
+// preferido e os outros entram quando ele responde sobrecarga ou indisponível.
+const MODELS = (process.env.GEMINI_MODEL || "gemini-flash-latest,gemini-flash-lite-latest")
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
 const GEMINI_URL = (model) =>
   `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-// Tempo máximo de cada passagem. Sem isso, uma chamada presa segura a função
-// até o maxDuration da Vercel e o fallback para regras nunca acontece.
-const TIMEOUT_MS = parseInt(process.env.GEMINI_TIMEOUT_MS || "20000", 10);
+// Respostas que justificam tentar o próximo modelo da lista.
+const TENTAR_PROXIMO = new Set([404, 429, 500, 503]);
 
-async function generate(apiKey, model, systemText, userText, expectJson = false) {
-  const body = {
+// Tempo máximo de cada chamada. Sem isso, uma chamada presa segura a função
+// até o maxDuration da Vercel e o fallback para regras nunca acontece.
+// Timeout não passa para o próximo modelo: cai direto nas regras.
+const TIMEOUT_MS = parseInt(process.env.GEMINI_TIMEOUT_MS || "15000", 10);
+
+async function generate(apiKey, systemText, userText, expectJson = false) {
+  const body = JSON.stringify({
     contents: [{ role: "user", parts: [{ text: userText }] }],
     systemInstruction: { parts: [{ text: systemText }] },
     generationConfig: {
       temperature: 0,
       ...(expectJson ? { responseMimeType: "application/json" } : {}),
     },
-  };
-
-  // A chave vai no cabeçalho, nunca na URL: URL com query aparece em log e em
-  // mensagem de erro.
-  const res = await fetch(GEMINI_URL(model), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(`Gemini HTTP ${res.status}: ${err?.error?.message || "sem detalhe"}`);
-  }
+  for (const [i, model] of MODELS.entries()) {
+    // A chave vai no cabeçalho, nunca na URL: URL com query aparece em log e
+    // em mensagem de erro.
+    const res = await fetch(GEMINI_URL(model), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
 
-  const data = await res.json();
-  return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+    if (res.ok) {
+      const data = await res.json();
+      return { text: data.candidates?.[0]?.content?.parts?.[0]?.text ?? "", model };
+    }
+
+    const err = await res.json().catch(() => ({}));
+    if (TENTAR_PROXIMO.has(res.status) && i < MODELS.length - 1) continue;
+    throw new Error(`Gemini HTTP ${res.status} (${model}): ${err?.error?.message || "sem detalhe"}`);
+  }
+  throw new Error("Gemini: nenhum modelo configurado");
 }
 
 function parseJsonTolerante(s) {
@@ -69,8 +81,8 @@ citada de fato diz. Responda em JSON com duas chaves:
 
   const user1 = `Referência citada: ${referenciaNormalizada}\n\nTrecho da petição:\n"""\n${contexto}\n"""`;
 
-  const text1 = await generate(apiKey, MODEL, sys1, user1, true);
-  const passo1 = parseJsonTolerante(text1) || { tese_inferida: "", tribunal_esperado: null };
+  const r1 = await generate(apiKey, sys1, user1, true);
+  const passo1 = parseJsonTolerante(r1.text) || { tese_inferida: "", tribunal_esperado: null };
 
   // ----------- Passagem 2: comparar com o julgado real -----------------------
   const sys2 = `Você recebe (a) a tese que uma petição quer sustentar e (b) os
@@ -99,8 +111,8 @@ Metadados REAIS do julgado citado (${referenciaNormalizada}):
 
 Avalie as três dimensões em JSON.`;
 
-  const text2 = await generate(apiKey, MODEL, sys2, user2, true);
-  const passo2 = parseJsonTolerante(text2) || {};
+  const r2 = await generate(apiKey, sys2, user2, true);
+  const passo2 = parseJsonTolerante(r2.text) || {};
 
   return {
     tese_inferida_na_peticao: passo1.tese_inferida || "",
@@ -109,6 +121,6 @@ Avalie as três dimensões em JSON.`;
     adequacao_dispositivo: passo2.adequacao_dispositivo || "INDETERMINADO",
     peso_precedencial: passo2.peso_precedencial || "BAIXO",
     justificativa: passo2.justificativa || "",
-    metodo: "llm-gemini-2pass",
+    metodo: `llm-gemini-2pass (${[...new Set([r1.model, r2.model])].join(" + ")})`,
   };
 }
