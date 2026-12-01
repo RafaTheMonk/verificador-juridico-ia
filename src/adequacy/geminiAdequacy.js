@@ -7,10 +7,14 @@
  */
 
 const MODEL = "gemini-2.5-pro";
-const GEMINI_URL = (model, key) =>
-  `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+const GEMINI_URL = (model) =>
+  `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-async function generate(apiKey, systemText, userText, expectJson = false) {
+// Tempo máximo de cada passagem. Sem isso, uma chamada presa segura a função
+// até o maxDuration da Vercel e o fallback para regras nunca acontece.
+const TIMEOUT_MS = parseInt(process.env.GEMINI_TIMEOUT_MS || "20000", 10);
+
+async function generate(apiKey, model, systemText, userText, expectJson = false) {
   const body = {
     contents: [{ role: "user", parts: [{ text: userText }] }],
     systemInstruction: { parts: [{ text: systemText }] },
@@ -20,15 +24,18 @@ async function generate(apiKey, systemText, userText, expectJson = false) {
     },
   };
 
-  const res = await fetch(GEMINI_URL(MODEL, apiKey), {
+  // A chave vai no cabeçalho, nunca na URL: URL com query aparece em log e em
+  // mensagem de erro.
+  const res = await fetch(GEMINI_URL(model), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(JSON.stringify(err));
+    throw new Error(`Gemini HTTP ${res.status}: ${err?.error?.message || "sem detalhe"}`);
   }
 
   const data = await res.json();
@@ -59,7 +66,7 @@ citada de fato diz. Responda em JSON com duas chaves:
 
   const user1 = `Referência citada: ${referenciaNormalizada}\n\nTrecho da petição:\n"""\n${contexto}\n"""`;
 
-  const text1 = await generate(apiKey, sys1, user1, true);
+  const text1 = await generate(apiKey, MODEL, sys1, user1, true);
   const passo1 = parseJsonTolerante(text1) || { tese_inferida: "", tribunal_esperado: null };
 
   // ----------- Passagem 2: comparar com o julgado real -----------------------
@@ -89,7 +96,7 @@ Metadados REAIS do julgado citado (${referenciaNormalizada}):
 
 Avalie as três dimensões em JSON.`;
 
-  const text2 = await generate(apiKey, sys2, user2, true);
+  const text2 = await generate(apiKey, MODEL, sys2, user2, true);
   const passo2 = parseJsonTolerante(text2) || {};
 
   return {
