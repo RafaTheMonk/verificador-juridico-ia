@@ -34,11 +34,11 @@ export function recomendar({ existencia, conteudo, adequacao, parseResult }) {
     // Se todas as fontes falharam por limitação de infra (CF + Datajud sem índice),
     // não temos evidência real de não-existência — tratar como inconclusivo.
     const todasFontesIndisponiveis = existencia.flags.some(
-      f => f.startsWith("SCON_CLOUDFLARE") || f.startsWith("AMBAS_FONTES")
+      f => f.startsWith("SCON_CLOUDFLARE") || f.startsWith("AMBAS_FONTES") || f.startsWith("DJEN_JANELA")
     );
     if (todasFontesIndisponiveis) {
       rec = pior(rec, "REVISAR"); urg = piorUrg(urg, "MEDIO");
-      motivos.push("Fontes oficiais inacessíveis (Cloudflare / Datajud sem índice por número sequencial) — existência inconclusiva. Verifique manualmente em scon.stj.jus.br");
+      motivos.push("O SCON bloqueia consulta automática e o recurso não tem publicação no DJEN, onde o STJ publica desde dez/2024. Existência inconclusiva, verifique manualmente em scon.stj.jus.br");
     } else {
       rec = pior(rec, "REMOVER"); urg = piorUrg(urg, "CRITICO");
       motivos.push("Processo não encontrado nas fontes oficiais consultadas.");
