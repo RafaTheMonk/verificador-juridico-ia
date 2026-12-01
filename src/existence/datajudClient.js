@@ -50,10 +50,14 @@ export async function buscarProcessoPorNumero(sigla, numeroProcesso) {
     },
   };
 
+  // Quando o Elasticsearch do CNJ está com a fila cheia ele trava ou devolve
+  // 429. Tempo curto e duas tentativas deixam sobrar prazo para o DJEN.
   const res = await httpRequest(url, {
     method: "POST",
     headers: authHeader(),
     body: JSON.stringify(payload),
+    timeoutMs: 8000,
+    maxRetries: 2,
   });
 
   if (!res.ok) {
