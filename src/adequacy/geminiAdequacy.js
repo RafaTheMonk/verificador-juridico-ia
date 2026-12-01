@@ -84,6 +84,21 @@ citada de fato diz. Responda em JSON com duas chaves:
   const r1 = await generate(apiKey, sys1, user1, true);
   const passo1 = parseJsonTolerante(r1.text) || { tese_inferida: "", tribunal_esperado: null };
 
+  // Sem dados do julgado (fonte bloqueada ou fora do ar) não há o que comparar.
+  // Pedir veredito ao modelo nesse caso é deixá-lo inventar, que é justamente o
+  // erro que este serviço existe para pegar. Fica só a tese da passagem 1.
+  if (!conteudo) {
+    return {
+      tese_inferida_na_peticao: passo1.tese_inferida || "",
+      tribunal_esperado: passo1.tribunal_esperado || null,
+      adequacao_tematica: "INDETERMINADO",
+      adequacao_dispositivo: "INDETERMINADO",
+      peso_precedencial: "NULO",
+      justificativa: "Julgado não localizado nas fontes consultadas; adequação não avaliada.",
+      metodo: `llm-gemini-tese (${r1.model})`,
+    };
+  }
+
   // ----------- Passagem 2: comparar com o julgado real -----------------------
   const sys2 = `Você recebe (a) a tese que uma petição quer sustentar e (b) os
 metadados reais do julgado citado. Sua tarefa é avaliar três dimensões
