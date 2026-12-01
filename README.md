@@ -16,8 +16,8 @@ Pipeline em quatro camadas, do mais barato para o mais custoso:
 
 ```
 L0  Parsing local           →  regex + DV mod 97-10 (ISO 7064)
-L1  Existência              →  Datajud (CNJ)  |  STJ SCON → fallback Datajud STJ
-L2  Extração de conteúdo    →  movimentos TPU + assuntos + grau
+L1  Existência              →  CNJ: Datajud → DJEN  |  STJ: SCON → DJEN
+L2  Extração de conteúdo    →  movimentos TPU + assuntos + grau | texto da decisão no DJEN
 L3  Adequação contextual    →  regras (padrão) ou Gemini 2-passagens
 Rec Motor de recomendação   →  MANTER / CORRIGIR / REVISAR / SUBSTITUIR / REMOVER
 ```
@@ -74,7 +74,7 @@ Rec Motor de recomendação   →  MANTER / CORRIGIR / REVISAR / SUBSTITUIR / RE
 |---|---|
 | `ENCONTRADO` | Processo localizado na fonte oficial |
 | `EXISTE_COM_DIVERGENCIA` | Existe, mas há divergência (ex: UF diferente) |
-| `NAO_ENCONTRADO` | Não localizado em nenhuma fonte consultada |
+| `NAO_ENCONTRADO` | Não localizado nas fontes consultadas. Para recurso do STJ fora da janela do DJEN, vem com a flag `DJEN_JANELA` e a recomendação é REVISAR, não REMOVER |
 | `FORMATO_INVALIDO` | Dígito verificador CNJ inválido |
 | `ERRO_SCRAPING` | Fonte inacessível (Cloudflare, timeout, mudança de HTML) |
 | `ERRO_FONTE` | Erro inesperado na consulta |
@@ -149,10 +149,11 @@ verificador-juridico-ia/
 │   │   ├── stjParser.js      # REsp, AREsp, AgInt, HC, MS, RE, ARE...
 │   │   └── dvValidator.js    # algoritmo dígito verificador CNJ
 │   ├── existence/
-│   │   ├── datajudClient.js  # L1 - Datajud CNJ (todos os tribunais + fallback STJ)
+│   │   ├── datajudClient.js  # L1 - Datajud CNJ (todos os tribunais)
+│   │   ├── djenClient.js     # L1 - DJEN (CNJ): publicações por processo CNJ e por recurso do STJ
 │   │   └── sconClient.js     # L1 - STJ SCON (scraping HTML + detecção Cloudflare)
 │   ├── content/
-│   │   ├── metadataExtractor.js  # normaliza dados de Datajud e SCON
+│   │   ├── metadataExtractor.js  # normaliza dados de Datajud, SCON e DJEN
 │   │   └── tpuFlags.js           # mapeamento de códigos TPU → flags
 │   ├── adequacy/
 │   │   ├── index.js          # L3 - dispatcher (LLM ou rule-based)
@@ -173,7 +174,9 @@ verificador-juridico-ia/
 ├── test/
 │   ├── fixtures/             # casos 1 e 2 do desafio (JSON)
 │   ├── parser.test.js
-│   └── casos.test.js
+│   ├── casos.test.js
+│   ├── fontes.test.js          # pipeline completa sem rede (SCON bloqueado, Datajud 429, DJEN)
+│   └── geminiAdequacy.test.js  # camada do Gemini com fetch simulado
 ├── public/
 │   ├── index.html            # interface web (formulário + visualização do resultado)
 │   ├── script.js             # fetch → /verificar + renderização do resultado
@@ -190,7 +193,7 @@ verificador-juridico-ia/
 - **Parser STJ/STF**: REsp, AREsp, AgInt, AgRg, HC, RHC, MS, RMS, EDcl, EREsp, RE, ARE, CC, IDC
 - **Datajud**: todos os tribunais com endpoint `api_publica_{sigla}` (TJs, TRFs, STJ, STF, TSTs)
 - **SCON (STJ)**: acórdãos do STJ por número, com detecção automática de Cloudflare
-- **Fallback STJ**: quando SCON é bloqueado por Cloudflare, tenta Datajud `api_publica_stj`
+- **DJEN (CNJ)**: API pública do Diário de Justiça Eletrônico Nacional. Para processo CNJ, entra quando o Datajud falha ou não acha. Para recurso do STJ, entra quando o SCON bloqueia: a busca é pelo número e só valem publicações cujo cabeçalho é do próprio recurso (`REsp 2216763/AL (2025/0190257-2)`), de onde saem UF e registro. O resultado (não conhecido, provido, extinto...) e as súmulas aplicadas vêm do trecho final da decisão
 - **TPU**: 10 códigos mapeados (extinção, não-conhecimento, provimentos, publicação, trânsito)
 - **Auditoria**: snapshot da evidência por verificação (fonte + metadados + timestamp)
 - **ERRO_SCRAPING**: status dedicado quando fontes estão inacessíveis — evita falso negativo REMOVER/CRÍTICO
@@ -199,8 +202,10 @@ verificador-juridico-ia/
 
 | Limitação | Causa | Status |
 |---|---|---|
-| SCON bloqueado por Cloudflare | STJ adotou CF Managed Challenge em todas as rotas | Fallback Datajud implementado |
-| REsp não encontrado no Datajud por número sequencial | Datajud indexa por número CNJ completo, não pelo número do recurso | Investigando |
+| SCON bloqueado por Cloudflare | STJ adotou CF Managed Challenge em todas as rotas | DJEN no lugar |
+| Recurso do STJ sem publicação desde dez/2024 | O STJ só publica no DJEN a partir de dezembro de 2024. O REsp 1.810.170 do caso 1 é de 2019 e não aparece | Inconclusivo, recomenda REVISAR. Saída futura: índice próprio a partir dos dados abertos do STJ |
+| REsp não encontrado no Datajud por número sequencial | Datajud indexa por número CNJ completo, não pelo número do recurso | Substituído pelo DJEN |
+| Datajud instável | Em 01/12/2026 o Elasticsearch do CNJ recusava buscas com fila cheia (429) ou travava | Timeout de 8 s e DJEN em seguida |
 | Decisões monocráticas fora do SCON | `processo.stj.jus.br` também protegido por Cloudflare | Não coberto |
 | Temas repetitivos e IRDRs | Campo `tema_repetitivo` devolve `null` | Nível intermediário |
 | Sugestão de substituição de precedente | Requer busca semântica por tema | Nível avançado |
