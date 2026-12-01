@@ -8,7 +8,8 @@
 import { parseReferencia } from "../parser/index.js";
 import { buscarProcessoPorNumero } from "../existence/datajudClient.js";
 import { buscarAcordaoPorNumero } from "../existence/sconClient.js";
-import { extrairDoDatajud, extrairDoScon } from "../content/metadataExtractor.js";
+import { buscarPorProcesso, buscarRecursoStj, DJEN_STJ_DESDE } from "../existence/djenClient.js";
+import { extrairDoDatajud, extrairDoScon, extrairDoDjen } from "../content/metadataExtractor.js";
 import { avaliarAdequacaoCompleta } from "../adequacy/index.js";
 import { recomendar } from "../recommendation/engine.js";
 import { criarRegistro, persistirRegistro } from "../audit/auditTrail.js";
@@ -24,6 +25,48 @@ function cacheKey(parse) {
 function cachePut(k, v) {
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
   cache.set(k, { v, at: Date.now() });
+}
+
+/**
+ * Recurso do STJ pelo DJEN. Preenche `existencia` e devolve o conteúdo (ou null).
+ * Sem publicação no DJEN não prova que o recurso não existe: o STJ só publica
+ * lá desde dezembro de 2024.
+ */
+async function verificarStjNoDjen(parse, existencia) {
+  let dn;
+  try {
+    dn = await buscarRecursoStj(parse.recurso);
+  } catch (e) {
+    dn = { ok: false, erro: e.message };
+  }
+
+  if (dn.encontrado) {
+    const c = dn.cabecalho;
+    const ufCitada = parse.recurso.uf;
+    existencia.fonte = "DJEN (CNJ)";
+    existencia.url_fonte = dn.itens[0].link || dn.url;
+    existencia.numero_real = `${c.sigla} ${c.numero}/${c.uf}`;
+    if (ufCitada && ufCitada !== c.uf) {
+      existencia.status = "EXISTE_COM_DIVERGENCIA";
+      existencia.flags.push(`UF_DIVERGENTE: citado ${ufCitada}, real ${c.uf}`);
+    } else {
+      existencia.status = "ENCONTRADO";
+    }
+    return extrairDoDjen(dn.itens, parse, "STJ");
+  }
+
+  existencia.fonte = "STJ SCON + DJEN (CNJ)";
+  if (!dn.ok) {
+    existencia.status = "ERRO_SCRAPING";
+    existencia.flags.push(`AMBAS_FONTES_INDISPONIVEIS: SCON bloqueado, DJEN ${dn.erro}`);
+  } else {
+    existencia.status = "NAO_ENCONTRADO";
+    existencia.url_fonte = dn.url;
+    existencia.flags.push(
+      `DJEN_JANELA: recurso sem publicação no DJEN, onde o STJ publica desde ${DJEN_STJ_DESDE}. Recurso mais antigo não aparece lá.`
+    );
+  }
+  return null;
 }
 
 export async function verificar({ referencia, contexto }) {
@@ -63,83 +106,89 @@ export async function verificar({ referencia, contexto }) {
     Object.assign(existencia, cached.v.existencia);
     conteudo = cached.v.conteudo;
   } else if (parse.tipo === "CNJ" && parse.siglaDatajud) {
+    let dj = null;
+    let djErro = null;
     try {
-      const r = await buscarProcessoPorNumero(parse.siglaDatajud, parse.referenciaNormalizada);
-      if (r.encontrado) {
-        conteudo = extrairDoDatajud(r.doc, parse);
+      dj = await buscarProcessoPorNumero(parse.siglaDatajud, parse.referenciaNormalizada);
+      if (dj.erro) djErro = dj.erro;
+    } catch (e) {
+      djErro = e.message;
+    }
+
+    if (dj?.encontrado) {
+      conteudo = extrairDoDatajud(dj.doc, parse);
+      existencia.status = "ENCONTRADO";
+      existencia.numero_real = conteudo?.numeroProcesso || parse.referenciaNormalizada;
+      existencia.fonte = "Datajud (CNJ)";
+      existencia.url_fonte = dj.url;
+    } else {
+      // Datajud fora do ar ou sem o processo: o DJEN traz as publicações dele.
+      existencia.flags.push(djErro ? `DATAJUD_INDISPONIVEL: ${djErro}` : "NAO_LOCALIZADO_DATAJUD");
+      let dn = null;
+      let dnErro = null;
+      try {
+        dn = await buscarPorProcesso(parse.referenciaNormalizada);
+        if (!dn.ok) dnErro = dn.erro;
+      } catch (e) {
+        dnErro = e.message;
+      }
+
+      if (dn?.encontrado) {
+        conteudo = extrairDoDjen(dn.itens, parse, "CNJ");
         existencia.status = "ENCONTRADO";
-        existencia.numero_real = conteudo?.numeroProcesso || parse.referenciaNormalizada;
-        existencia.fonte = "Datajud (CNJ)";
-        existencia.url_fonte = r.url;
+        existencia.numero_real = parse.referenciaNormalizada;
+        existencia.fonte = "DJEN (CNJ)";
+        existencia.url_fonte = dn.url;
+      } else if (djErro || dnErro) {
+        existencia.status = "ERRO_FONTE";
+        existencia.fonte = "Datajud + DJEN (CNJ)";
+        existencia.flags.push(`ERRO: Datajud ${djErro || "sem resultado"}, DJEN ${dnErro || "sem resultado"}`);
       } else {
         existencia.status = "NAO_ENCONTRADO";
-        existencia.fonte = "Datajud (CNJ)";
-        existencia.url_fonte = r.url;
-        existencia.flags.push("NAO_LOCALIZADO_DATAJUD");
+        existencia.fonte = "Datajud + DJEN (CNJ)";
+        existencia.url_fonte = dj?.url || null;
+        existencia.flags.push("NAO_LOCALIZADO_DJEN");
       }
-    } catch (e) {
-      existencia.status = "ERRO_FONTE";
-      existencia.fonte = "Datajud (CNJ)";
-      existencia.flags.push(`ERRO: ${e.message}`);
     }
   } else if (parse.tipo === "TRIBUNAL_SUPERIOR" && parse.tribunalInferido === "STJ") {
+    let r = null;
     try {
-      const r = await buscarAcordaoPorNumero(parse.recurso.numero);
+      r = await buscarAcordaoPorNumero(parse.recurso.numero);
+    } catch (e) {
+      existencia.flags.push(`SCON_ERRO: ${e.message}`);
+    }
+
+    if (r?.encontrado) {
       existencia.fonte = "STJ SCON";
       existencia.url_fonte = r.url;
+      conteudo = extrairDoScon(r, parse);
 
-      if (r.encontrado) {
-        conteudo = extrairDoScon(r, parse);
+      const ufCitada = parse.recurso.uf;
+      const ufReal = (() => {
+        const raw = r.resultados?.[0]?.raw || "";
+        const m = raw.match(/\/([A-Z]{2})\b/);
+        return m ? m[1] : null;
+      })();
 
-        const ufCitada = parse.recurso.uf;
-        const ufReal = (() => {
-          const raw = r.resultados?.[0]?.raw || "";
-          const m = raw.match(/\/([A-Z]{2})\b/);
-          return m ? m[1] : null;
-        })();
-
-        if (ufCitada && ufReal && ufCitada !== ufReal) {
-          existencia.status = "EXISTE_COM_DIVERGENCIA";
-          existencia.numero_real = `${parse.recurso.sigla} ${parse.recurso.numero}/${ufReal}`;
-          existencia.flags.push(`UF_DIVERGENTE: citado ${ufCitada}, real ${ufReal}`);
-        } else {
-          existencia.status = "ENCONTRADO";
-          existencia.numero_real = parse.referenciaNormalizada;
-        }
-      } else if (r.bloqueadoCloudflare || r.erroScraping) {
-        // SCON bloqueado — tenta Datajud STJ como fallback (doc: Camada 1, fonte alternativa)
-        existencia.flags.push(r.bloqueadoCloudflare
-          ? "SCON_CLOUDFLARE: tentando Datajud STJ como fallback"
-          : "SCON_HTML_MUDOU: tentando Datajud STJ como fallback");
-        try {
-          const dj = await buscarProcessoPorNumero("stj", parse.recurso.numero);
-          if (dj.encontrado) {
-            conteudo = extrairDoDatajud(dj.doc, parse);
-            existencia.status = "ENCONTRADO";
-            existencia.numero_real = dj.doc?.numeroProcesso || parse.referenciaNormalizada;
-            existencia.fonte = "Datajud (STJ) — via fallback";
-            existencia.url_fonte = dj.url;
-          } else if (dj.erro) {
-            // Datajud retornou erro HTTP (429, 5xx) — não é "não existe", é falha de infra
-            existencia.status = "ERRO_SCRAPING";
-            existencia.fonte = "STJ SCON + Datajud (STJ)";
-            existencia.flags.push(`AMBAS_FONTES_INDISPONIVEIS: SCON=Cloudflare, Datajud=${dj.erro}`);
-          } else {
-            existencia.status = "NAO_ENCONTRADO";
-            existencia.fonte = "STJ SCON + Datajud (STJ)";
-            existencia.flags.push("NAO_LOCALIZADO_EM_NENHUMA_FONTE");
-          }
-        } catch (djErr) {
-          existencia.status = "ERRO_SCRAPING";
-          existencia.flags.push(`CLOUDFLARE_BLOQUEOU_SCON + DATAJUD_ERRO: ${djErr.message}`);
-        }
+      if (ufCitada && ufReal && ufCitada !== ufReal) {
+        existencia.status = "EXISTE_COM_DIVERGENCIA";
+        existencia.numero_real = `${parse.recurso.sigla} ${parse.recurso.numero}/${ufReal}`;
+        existencia.flags.push(`UF_DIVERGENTE: citado ${ufCitada}, real ${ufReal}`);
       } else {
-        existencia.status = "NAO_ENCONTRADO";
+        existencia.status = "ENCONTRADO";
+        existencia.numero_real = parse.referenciaNormalizada;
       }
-    } catch (e) {
-      existencia.status = "ERRO_FONTE";
+    } else if (r && !r.bloqueadoCloudflare && !r.erroScraping && !r.erro) {
+      // SCON respondeu e não achou nada
+      existencia.status = "NAO_ENCONTRADO";
       existencia.fonte = "STJ SCON";
-      existencia.flags.push(`ERRO: ${e.message}`);
+      existencia.url_fonte = r.url;
+    } else {
+      // SCON bloqueado, fora do ar ou com HTML novo: o DJEN traz as publicações do STJ.
+      if (r?.bloqueadoCloudflare) existencia.flags.push("SCON_CLOUDFLARE: SCON exige verificação de navegador, consultando o DJEN");
+      else if (r?.erroScraping) existencia.flags.push("SCON_HTML_MUDOU: consultando o DJEN");
+      else if (r?.erro) existencia.flags.push(`SCON_ERRO: ${r.erro}`);
+      conteudo = await verificarStjNoDjen(parse, existencia);
     }
   } else {
     existencia.status = "FONTE_NAO_COBERTA";
