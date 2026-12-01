@@ -1,6 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
+  "regions": [
+    "gru1"
+  ],
   "buildCommand": "npm run build",
   "outputDirectory": "public",
   "functions": {
@@ -9,7 +12,13 @@
     }
   },
   "rewrites": [
-    { "source": "/verificar", "destination": "/api/verificar" },
-    { "source": "/health",    "destination": "/api/health" }
+    {
+      "source": "/verificar",
+      "destination": "/api/verificar"
+    },
+    {
+      "source": "/health",
+      "destination": "/api/health"
+    }
   ]
 }
